@@ -1,4 +1,3 @@
-
 # TanStack AI Demo アーキテクチャ分析レポート
 
 ## 目次
@@ -47,9 +46,9 @@ tanstack-ai-demo は、**TanStack AI** と **pydantic-ai** を組み合わせた
 ┌─────────────────────────────────────────────────────────────────┐
 │                    Frontend (React + Vite)                      │
 │  ┌──────────────┐  ┌──────────────┐  ┌──────────────────────┐  │
-│  │  ChatPage    │  │ useChatSession│  │ tanstackCompat      │  │
-│  │  Components  │  │ (useChat wrap)│  │ (StreamProcessor    │  │
-│  │              │  │              │  │  monkey-patch)       │  │
+│  │  ChatPage    │  │ useChatSession│  │       │  │
+│  │  Components  │  │ (useChat wrap)│  │     │  │
+│  │              │  │              │  │         │  │
 │  └──────────────┘  └──────────────┘  └──────────────────────┘  │
 │                           ↓                                     │
 │  ┌──────────────────────────────────────────────────────────┐  │
@@ -148,28 +147,7 @@ def _tool_result(
 
 ### 設計上の懸念点
 
-#### 1. StreamProcessor のモンキーパッチ
-
-```typescript
-// tanstackCompat.ts:18-48
-const originalCompleteToolCall = prototype.completeToolCall;
-if (typeof originalCompleteToolCall === "function") {
-  prototype.completeToolCall = function (
-    this: StreamProcessor,
-    index: number,
-    toolCall: InternalToolCallState
-  ): void {
-    // ... custom logic
-  };
-}
-```
-
-TanStack AI の内部 API (`StreamProcessor.prototype`) を直接パッチしている。これは：
-- **脆弱性**: TanStack AI のマイナーアップデートで動作しなくなる可能性
-- **暗黙的依存**: 内部実装の詳細に依存しており、ドキュメント化されていない振る舞いに頼っている
-- **デバッグ困難**: 問題発生時の原因特定が困難
-
-#### 2. メッセージ正規化の複雑性
+#### メッセージ正規化の複雑性
 
 ```typescript
 // useChatSession.ts:62-117
@@ -347,13 +325,6 @@ yield ApprovalRequestedStreamChunk(
 
 TanStack AI の `StreamProcessor` は、ストリーム終了時に全ツールコールを `input-complete` 状態に遷移させようとする。これは承認待ちのツールコールにとって望ましくない。
 
-```typescript
-// tanstackCompat.ts:40-44
-if (part?.approval?.needsApproval && part.approval.approved === undefined) {
-  return;  // 状態遷移をスキップ
-}
-```
-
 ---
 
 ## 意図と実装のギャップ
@@ -363,7 +334,6 @@ if (part?.approval?.needsApproval && part.approval.approved === undefined) {
 **意図**: TanStack AI の機能をなるべく標準に準拠する
 
 **現実**:
-- `tanstackCompat.ts` でのモンキーパッチが必要
 - `normalizeToolCallParts` での状態修正が必要
 - これらは TanStack AI の承認フローが「単一ストリーム内での承認→実行」を想定しているのに対し、本実装が「二相継続」パターンを採用していることに起因
 
@@ -492,16 +462,14 @@ TanStack AI の承認フローは、以下を想定している：
 
 ### 偶発的複雑性（改善可能）
 
-1. **モンキーパッチ**: TanStack AI の公式 API で解決できる可能性
-2. **メッセージ正規化**: 状態管理を再設計することで簡素化可能
-3. **ID マッピング**: 一貫した ID 体系の設計で解消可能
-4. **責務の集中**: useChatSession の分割で改善可能
+1. **メッセージ正規化**: 状態管理を再設計することで簡素化可能
+2. **ID マッピング**: 一貫した ID 体系の設計で解消可能
+3. **責務の集中**: useChatSession の分割で改善可能
 
 ### 技術的負債の評価
 
 | 項目 | 深刻度 | 対処コスト | 影響範囲 |
 |------|--------|------------|----------|
-| StreamProcessor モンキーパッチ | 高 | 中 | 全承認フロー |
 | message_history 複雑性 | 中 | 高 | 全継続処理 |
 | useChatSession 責務集中 | 中 | 中 | フロントエンド全体 |
 | ID 体系の不統一 | 低 | 低 | 承認処理 |
@@ -564,24 +532,7 @@ TanStack AI はまだアルファ段階であり、API の変更が予想され�
 
 ### 短期的改善（低コスト・高効果）
 
-#### 1. モンキーパッチの隔離と監視
-
-```typescript
-// tanstackCompat.ts
-const TANSTACK_AI_EXPECTED_VERSION = "0.x.x";
-
-export function applyTanstackCompat(): void {
-  const actualVersion = getTanstackAIVersion();
-  if (actualVersion !== TANSTACK_AI_EXPECTED_VERSION) {
-    console.warn(`TanStack AI version mismatch: expected ${TANSTACK_AI_EXPECTED_VERSION}, got ${actualVersion}`);
-  }
-  // ... existing patch logic
-}
-```
-
-バージョン不一致時の警告を追加し、問題の早期発見を促進。
-
-#### 2. エラーハンドリングの強化
+#### 1. エラーハンドリングの強化
 
 現在、いくつかの箇所でエラーが静かに無視されている：
 
@@ -689,14 +640,13 @@ tanstack-ai-demo は、TanStack AI と pydantic-ai という2つの新しい（�
 | 高 | バージョンチェックの追加 | 互換性問題の早期発見 |
 | 高 | エラーハンドリング強化 | デバッグ効率向上 |
 | 中 | フックの分割 | 保守性向上 |
-| 中 | TanStack AI の公式 API 調査 | モンキーパッチ削減 |
 | 低 | 独自 StreamProcessor | 長期的安定性 |
 
 ### 最終的な見解
 
 本プロジェクトは「HITL AI Agent の基盤」としての可能性を持っている。現在の実装は動作しており、主要なユースケース（SQL 実行承認、CSV エクスポート）をカバーしている。
 
-しかし、**持続可能な基盤**とするためには、偶発的複雑性の削減と、外部依存（特に TanStack AI の内部 API）へのリスク軽減が必要である。短期的にはモンキーパッチの監視強化、中期的には状態管理の再設計、長期的には独自の状態機械実装を検討すべきである。
+しかし、**持続可能な基盤**とするためには、偶発的複雑性の削減と、外部依存（特に TanStack AI の内部 API）へのリスク軽減が必要である。短中期的には状態管理の再設計、長期的には独自の状態機械実装を検討すべきである。
 
 TanStack AI と pydantic-ai の両方がまだ発展途上であることを考慮すると、**現時点での過度な最適化は避け、変更に対応しやすい構造を維持する**ことが重要である。
 
